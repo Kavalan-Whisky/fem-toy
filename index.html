@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>有限元素玩具 FEM Toy｜樑與板應力熱圖</title>
+<meta name="description" content="簡化彈簧網絡有限元素教學模型：拖曳點載重、固定支承、應力與位移熱圖。">
+<style>
+:root{--bg:#0d1420;--card:#16202f;--ink:#e8eef7;--mut:#93a5bb;--acc:#ffb454;--acc2:#4cc9f0;--line:#2a3a50}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 4px;max-width:980px;margin:auto}h1{margin:0;font-size:1.65rem}.sub{color:var(--mut);margin:.35em 0}
+main{max-width:980px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+canvas{width:100%;height:auto;display:block;background:#0a0f18;border-radius:10px;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+.grid{display:grid;grid-template-columns:1fr;gap:10px 18px}@media(min-width:640px){.grid{grid-template-columns:1fr 1fr}}
+label{display:block;font-size:.92rem;color:var(--mut)}label b{color:var(--ink);float:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);min-height:32px}
+select,button{background:#0f1928;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:9px 12px;font-size:.95rem;min-height:42px}
+button{cursor:pointer}button.on{background:var(--acc);color:#1a1206;border-color:var(--acc);font-weight:700}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.read{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}@media(min-width:640px){.read{grid-template-columns:repeat(4,1fr)}}
+.stat{background:#0f1928;border:1px solid var(--line);border-radius:10px;padding:10px}.stat small{color:var(--mut);display:block}.stat span{font-size:1.2rem;font-weight:700;font-variant-numeric:tabular-nums}
+.legend{height:12px;border-radius:6px;background:linear-gradient(90deg,#2743c7,#1ca9c9,#35c759,#ffd60a,#ff6b35,#e01e37)}
+.legend-lab{display:flex;justify-content:space-between;color:var(--mut);font-size:.82rem}
+.warn{border-left:4px solid var(--acc);background:#241b0d;padding:10px 12px;border-radius:0 10px 10px 0}
+footer{max-width:980px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:.85rem}
+code{color:var(--acc2)}
+</style>
+</head>
+<body>
+<header>
+<h1>🧩 有限元素玩具</h1>
+<p class="sub">把樑或板切成網格、套上彈簧網絡，拖曳紅色載重點，看結構如何變形、應力集中在哪裡。</p>
+</header>
+<main>
+<section class="card">
+<canvas id="cv" width="920" height="460" aria-label="有限元素網格與應力熱圖"></canvas>
+<div class="legend" aria-hidden="true"></div>
+<div class="legend-lab"><span id="legMin">低</span><span id="legTitle">von Mises 式等效應力（任意單位）</span><span id="legMax">高</span></div>
+<p class="sub" style="margin-bottom:0">👆 在畫布上<b>拖曳</b>即可移動點載重位置；用下方滑桿調整載重方向與大小。三角形符號為固定支承。</p>
+</section>
+
+<section class="card read" aria-live="polite">
+<div class="stat"><small>最大應力（任意單位）</small><span id="rStress">–</span></div>
+<div class="stat"><small>最大位移</small><span id="rDisp">–</span></div>
+<div class="stat"><small>節點 / 元素</small><span id="rMesh">–</span></div>
+<div class="stat"><small>求解殘差 ‖Ku−f‖</small><span id="rRes">–</span></div>
+</section>
+
+<section class="card">
+<h2 style="margin-top:0">結構與網格</h2>
+<div class="row" role="group" aria-label="結構型式">
+<button data-preset="cantilever" class="preset on">懸臂樑（左端固定）</button>
+<button data-preset="simple" class="preset">簡支樑（兩端支承）</button>
+<button data-preset="plate" class="preset">板（四邊固定）</button>
+</div>
+<div class="row" style="margin-top:10px" role="group" aria-label="元素型式">
+<button data-elem="tri" class="elem on">三角形元素 △</button>
+<button data-elem="quad" class="elem">四邊形元素 ▭</button>
+<button data-field="stress" class="field on">應力熱圖</button>
+<button data-field="disp" class="field">位移熱圖</button>
+<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="showOrig" checked style="width:20px;height:20px"> 顯示未變形網格</label>
+</div>
+<div class="grid" style="margin-top:8px">
+<label>網格密度（水平分割數）<b id="vDensity"></b><input type="range" id="density" min="4" max="20" step="1" value="12"></label>
+<label>變形誇張倍率<b id="vExag"></b><input type="range" id="exag" min="0" max="60" step="1" value="10"></label>
+<label>材料勁度 k（彈簧常數）<b id="vK"></b><input type="range" id="stiff" min="5000" max="200000" step="5000" value="60000"></label>
+<label>載重大小 F<b id="vF"></b><input type="range" id="force" min="0" max="100" step="1" value="40"></label>
+<label>載重方向（°，0=向右，90=向下）<b id="vAng"></b><input type="range" id="angle" min="-180" max="180" step="5" value="90"></label>
+<label>載重水平位置（%）<b id="vLX"></b><input type="range" id="loadX" min="0" max="100" step="1" value="100"></label>
+<label>載重垂直位置（%）<b id="vLY"></b><input type="range" id="loadY" min="0" max="100" step="1" value="50"></label>
+</div>
+<div class="row" style="margin-top:10px">
+<button id="reset">↺ 重設</button>
+<button id="pulse">▶ 載重脈衝動畫</button>
+</div>
+</section>
+
+<section class="card">
+<h2 style="margin-top:0">這是怎麼算的？</h2>
+<p>每個節點有水平、垂直兩個自由度；相鄰節點之間以線性彈簧相連（水平、垂直與對角彈簧，對角勁度依長度縮放）。組裝出勁度矩陣 <code>K</code> 後解線性系統 <code>Ku = f</code>：固定節點的自由度直接消去，其餘用<b>共軛梯度法（Conjugate Gradient）</b>迭代求解，不需把整個矩陣存下來。元素應力由彈簧伸長量推估：應變 ε = ΔL/L₀，應力代理值 σ ∝ k·ε，再合成等效應力著色。</p>
+<ul>
+<li><b>懸臂樑</b>：載重在自由端時，固定端上下緣應力最高——這正是真實樑的彎矩分布。</li>
+<li><b>網格加密</b>：密度拉高，熱圖更平滑，但求解自由度變多（真實 FEM 的成本也在這裡）。</li>
+<li><b>線性</b>：載重加倍，位移與應力就加倍——滑桿拉拉看讀數是否成比例。</li>
+</ul>
+<p class="warn"><b>簡化教學模型：</b>這是彈簧網絡（spring-network）近似，不是工程級有限元素分析。沒有真實材料本構、厚度、剪力鎖定或收斂性保證，應力單位為任意單位，<b>不可用於任何結構設計或安全評估</b>。</p>
+</section>
+</main>
+<footer>
+<p>免責聲明：本頁為教育與娛樂用途的簡化模擬，結果不具工程效力；實際結構設計請諮詢合格結構技師並使用經認證的分析軟體。所有計算皆在本機瀏覽器完成，不蒐集任何資料。</p>
+</footer>
+<script>
+(function(){
+"use strict";
+/* ---------- 純計算核心（可測試） ---------- */
+// 建立矩形網格：nx, ny 為水平/垂直分割數；W,H 為尺寸
+function buildMesh(nx,ny,W,H,elemType){
+  var nodes=[],i,j;
+  for(j=0;j<=ny;j++)for(i=0;i<=nx;i++)nodes.push({x:W*i/nx,y:H*j/ny,i:i,j:j});
+  function id(i,j){return j*(nx+1)+i;}
+  var elements=[];
+  for(j=0;j<ny;j++)for(i=0;i<nx;i++){
+    var a=id(i,j),b=id(i+1,j),c=id(i+1,j+1),d=id(i,j+1);
+    if(elemType==="quad")elements.push([a,b,c,d]);
+    else{ // 交錯對角線，避免方向偏性
+      if((i+j)%2===0){elements.push([a,b,c]);elements.push([a,c,d]);}
+      else{elements.push([a,b,d]);elements.push([b,c,d]);}
+    }
+  }
+  // 彈簧：水平、垂直、雙對角（去重）
+  var seen={},springs=[];
+  function addSpring(p,q){
+    if(p===q)return;var key=p<q?p+"_"+q:q+"_"+p;if(seen[key])return;seen[key]=1;
+    var dx=nodes[q].x-nodes[p].x,dy=nodes[q].y-nodes[p].y;
+    springs.push({a:p,b:q,L0:Math.hypot(dx,dy),ux:dx/Math.hypot(dx,dy),uy:dy/Math.hypot(dx,dy)});
+  }
+  for(j=0;j<=ny;j++)for(i=0;i<=nx;i++){
+    if(i<nx)addSpring(id(i,j),id(i+1,j));
+    if(j<ny)addSpring(id(i,j),id(i,j+1));
+    if(i<nx&&j<ny){addSpring(id(i,j),id(i+1,j+1));addSpring(id(i+1,j),id(i,j+1));}
+  }
+  return{nodes:nodes,elements:elements,springs:springs,nx:nx,ny:ny,W:W,H:H,id:id};
+}
+// 支承預設：回傳固定節點 id 陣列
+function supportsFor(preset,mesh){
+  var out=[],i,j,nx=mesh.nx,ny=mesh.ny;
+  if(preset==="cantilever"){for(j=0;j<=ny;j++)out.push(mesh.id(0,j));}
+  else if(preset==="simple"){out.push(mesh.id(0,0));out.push(mesh.id(nx,0));}
+  else if(preset==="plate"){
+    for(i=0;i<=nx;i++){out.push(mesh.id(i,0));out.push(mesh.id(i,ny));}
+    for(j=1;j<ny;j++){out.push(mesh.id(0,j));out.push(mesh.id(nx,j));}
+  }
+  return out;
+}
+// 解 Ku=f：彈簧網絡 + 共軛梯度法。loads=[{node,fx,fy}]
+function solve(mesh,fixed,loads,k){
+  var n=mesh.nodes.length,N=2*n;
+  var isFixed=new Array(N).fill(false);
+  fixed.forEach(function(id){isFixed[2*id]=true;isFixed[2*id+1]=true;});
+  var f=new Float64Array(N);
+  loads.forEach(function(L){f[2*L.node]+=L.fx;f[2*L.node+1]+=L.fy;});
+  // 彈簧勁度依長度縮放：k_s = k * (refL/L0)，refL 取水平節距
+  var refL=mesh.W/mesh.nx;
+  mesh.springs.forEach(function(s){s.ks=k*refL/s.L0;});
+  function matvec(u,out){
+    out.fill(0);
+    for(var t=0;t<mesh.springs.length;t++){
+      var s=mesh.springs[t];
+      var dux=u[2*s.b]-u[2*s.a],duy=u[2*s.b+1]-u[2*s.a+1];
+      var ext=dux*s.ux+duy*s.uy;             // 沿彈簧軸向伸長
+      var fx=s.ks*ext*s.ux,fy=s.ks*ext*s.uy;
+      out[2*s.a]-=fx;out[2*s.a+1]-=fy;out[2*s.b]+=fx;out[2*s.b+1]+=fy;
+    }
+    for(var d=0;d<N;d++)if(isFixed[d])out[d]=u[d]; // 固定自由度：單位列
+    return out;
+  }
+  var u=new Float64Array(N),r=new Float64Array(N),p=new Float64Array(N),Ap=new Float64Array(N);
+  var d;
+  for(d=0;d<N;d++){r[d]=isFixed[d]?0:f[d];p[d]=r[d];}
+  function dot(a,b){var s=0;for(var q=0;q<N;q++)s+=a[q]*b[q];return s;}
+  var rs=dot(r,r),iter=0;
+  var tol=1e-10*Math.max(1,dot(f,f));
+  while(rs>tol&&iter<4000){
+    matvec(p,Ap);
+    var pAp=dot(p,Ap);if(pAp<=0)break;
+    var alpha=rs/pAp;
+    for(d=0;d<N;d++){u[d]+=alpha*p[d];r[d]-=alpha*Ap[d];}
+    var rs2=dot(r,r),beta=rs2/rs;
+    for(d=0;d<N;d++)p[d]=r[d]+beta*p[d];
+    rs=rs2;iter++;
+  }
+  // 殘差（僅自由自由度）
+  var Ku=matvec(u,new Float64Array(N)),res=0;
+  for(d=0;d<N;d++)if(!isFixed[d]){var e=Ku[d]-f[d];res+=e*e;}
+  res=Math.sqrt(res);
+  // 元素應力：元素內彈簧應變的 RMS × k（任意單位）；節點位移量
+  var nodeDisp=new Float64Array(n),maxDisp=0,maxDispNode=0;
+  for(var v=0;v<n;v++){
+    nodeDisp[v]=Math.hypot(u[2*v],u[2*v+1]);
+    if(nodeDisp[v]>maxDisp){maxDisp=nodeDisp[v];maxDispNode=v;}
+  }
+  // 每條彈簧應力
+  var springStress=mesh.springs.map(function(s){
+    var dux=u[2*s.b]-u[2*s.a],duy=u[2*s.b+1]-u[2*s.a+1];
+    var strain=(dux*s.ux+duy*s.uy)/s.L0;
+    return k*strain;
+  });
+  // 元素應力：取元素節點間彈簧 |σ| 平均（用節點集合查表）
+  var pairStress={};
+  mesh.springs.forEach(function(s,idx){pairStress[s.a+"_"+s.b]=Math.abs(springStress[idx]);pairStress[s.b+"_"+s.a]=Math.abs(springStress[idx]);});
+  var elemStress=mesh.elements.map(function(el){
+    var sum=0,cnt=0;
+    for(var a=0;a<el.length;a++)for(var b=a+1;b<el.length;b++){
+      var val=pairStress[el[a]+"_"+el[b]];
+      if(val!==undefined){sum+=val;cnt++;}
+    }
+    return cnt?sum/cnt:0;
+  });
+  var maxStress=0,maxStressElem=0;
+  elemStress.forEach(function(s,idx){if(s>maxStress){maxStress=s;maxStressElem=idx;}});
+  return{u:u,nodeDisp:nodeDisp,elemStress:elemStress,springStress:springStress,
+    maxDisp:maxDisp,maxDispNode:maxDispNode,maxStress:maxStress,maxStressElem:maxStressElem,
+    residual:res,iterations:iter};
+}
+function nearestNode(mesh,x,y){
+  var best=0,bd=Infinity;
+  mesh.nodes.forEach(function(nd,idx){var dd=(nd.x-x)*(nd.x-x)+(nd.y-y)*(nd.y-y);if(dd<bd){bd=dd;best=idx;}});
+  return best;
+}
+// 色階：t∈[0,1] → rgb 字串（藍→青→綠→黃→橘→紅）
+var STOPS=[[39,67,199],[28,169,201],[53,199,89],[255,214,10],[255,107,53],[224,30,55]];
+function colorScale(t){
+  t=Math.max(0,Math.min(1,t));
+  var seg=t*(STOPS.length-1),i=Math.min(STOPS.length-2,Math.floor(seg)),fr=seg-i;
+  var c=STOPS[i].map(function(v,k){return Math.round(v+(STOPS[i+1][k]-v)*fr);});
+  return "rgb("+c[0]+","+c[1]+","+c[2]+")";
+}
+
+/* ---------- UI 狀態 ---------- */
+var PRESETS={cantilever:{W:10,H:2.4},simple:{W:10,H:2.4},plate:{W:8,H:5}};
+var state={preset:"cantilever",elem:"tri",field:"stress",density:12,exag:10,k:60000,force:40,angle:90,loadX:1,loadY:0.5,showOrig:true,pulse:0};
+var mesh=null,sol=null,fixed=[],loadNode=0;
+function recompute(){
+  var dims=PRESETS[state.preset];
+  var ny=Math.max(2,Math.round(state.density*dims.H/dims.W));
+  mesh=buildMesh(state.density,ny,dims.W,dims.H,state.elem);
+  fixed=supportsFor(state.preset,mesh);
+  loadNode=nearestNode(mesh,state.loadX*dims.W,state.loadY*dims.H);
+  var rad=state.angle*Math.PI/180;
+  var F=state.force*(state.pulse? (0.55+0.45*Math.sin(state.pulse)) : 1);
+  // 畫面 y 向下：angle 90 = 向下 → fy 為正（模型 y 亦向下定義）
+  sol=solve(mesh,fixed,[{node:loadNode,fx:F*Math.cos(rad),fy:F*Math.sin(rad)}],state.k);
+  updateReadouts();draw();
+}
+function $(id){return document.getElementById(id);}
+function updateReadouts(){
+  if(!$("rStress"))return;
+  $("rStress").textContent=sol.maxStress.toFixed(2);
+  $("rDisp").textContent=sol.maxDisp.toFixed(4);
+  $("rMesh").textContent=mesh.nodes.length+" / "+mesh.elements.length;
+  $("rRes").textContent=sol.residual.toExponential(1);
+  $("legTitle").textContent=state.field==="stress"?"等效應力（任意單位）":"位移量";
+  var mx=state.field==="stress"?sol.maxStress:sol.maxDisp;
+  $("legMax").textContent="高 "+mx.toFixed(state.field==="stress"?1:3);
+  $("legMin").textContent="低 0";
+  $("vDensity").textContent=state.density+" × "+mesh.ny;
+  $("vExag").textContent="×"+state.exag;
+  $("vK").textContent=state.k;
+  $("vF").textContent=state.force;
+  $("vAng").textContent=state.angle+"°";
+  $("vLX").textContent=Math.round(state.loadX*100)+"%";
+  $("vLY").textContent=Math.round(state.loadY*100)+"%";
+}
+/* ---------- 繪圖 ---------- */
+var cv=$("cv"),ctx=cv&&cv.getContext?cv.getContext("2d"):null;
+function view(){
+  var pad=56,W=cv.width,H=cv.height;
+  var sc=Math.min((W-2*pad)/mesh.W,(H-2*pad)/mesh.H);
+  return{sc:sc,ox:(W-mesh.W*sc)/2,oy:(H-mesh.H*sc)/2};
+}
+function draw(){
+  if(!ctx||!mesh||!sol)return;
+  var v=view(),W=cv.width,H=cv.height;
+  ctx.clearRect(0,0,W,H);
+  function px(nd,idx,deformed){
+    var dx=deformed?sol.u[2*idx]*state.exag:0,dy=deformed?sol.u[2*idx+1]*state.exag:0;
+    return[v.ox+(nd.x+dx)*v.sc,v.oy+(nd.y+dy)*v.sc];
+  }
+  // 未變形網格
+  if(state.showOrig){
+    ctx.strokeStyle="rgba(147,165,187,.28)";ctx.lineWidth=1;
+    mesh.elements.forEach(function(el){
+      ctx.beginPath();
+      el.forEach(function(id,k){var p=px(mesh.nodes[id],id,false);k?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]);});
+      ctx.closePath();ctx.stroke();
+    });
+  }
+  // 變形後熱圖元素
+  var mx=state.field==="stress"?sol.maxStress:sol.maxDisp;
+  mesh.elements.forEach(function(el,ei){
+    var val;
+    if(state.field==="stress")val=sol.elemStress[ei];
+    else val=el.reduce(function(s,id){return s+sol.nodeDisp[id];},0)/el.length;
+    ctx.beginPath();
+    el.forEach(function(id,k){var p=px(mesh.nodes[id],id,true);k?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1]);});
+    ctx.closePath();
+    ctx.fillStyle=colorScale(mx>0?Math.pow(val/mx,0.65):0);
+    ctx.globalAlpha=0.92;ctx.fill();ctx.globalAlpha=1;
+    ctx.strokeStyle="rgba(10,15,24,.45)";ctx.stroke();
+  });
+  // 支承符號
+  ctx.fillStyle="#e8eef7";ctx.strokeStyle="#e8eef7";
+  fixed.forEach(function(id){
+    var p=px(mesh.nodes[id],id,false);
+    ctx.beginPath();ctx.moveTo(p[0],p[1]);ctx.lineTo(p[0]-7,p[1]+12);ctx.lineTo(p[0]+7,p[1]+12);ctx.closePath();ctx.stroke();
+    ctx.beginPath();ctx.moveTo(p[0]-10,p[1]+15);ctx.lineTo(p[0]+10,p[1]+15);ctx.stroke();
+  });
+  // 載重箭頭
+  var lp=px(mesh.nodes[loadNode],loadNode,true);
+  var rad=state.angle*Math.PI/180,len=26+state.force*0.9;
+  var tx=lp[0]-Math.cos(rad)*len,ty=lp[1]-Math.sin(rad)*len;
+  ctx.strokeStyle="#ff4757";ctx.fillStyle="#ff4757";ctx.lineWidth=3.5;
+  ctx.beginPath();ctx.moveTo(tx,ty);ctx.lineTo(lp[0],lp[1]);ctx.stroke();
+  var ah=11;
+  ctx.beginPath();ctx.moveTo(lp[0],lp[1]);
+  ctx.lineTo(lp[0]-ah*Math.cos(rad-0.42),lp[1]-ah*Math.sin(rad-0.42));
+  ctx.lineTo(lp[0]-ah*Math.cos(rad+0.42),lp[1]-ah*Math.sin(rad+0.42));
+  ctx.closePath();ctx.fill();ctx.lineWidth=1;
+  ctx.beginPath();ctx.arc(lp[0],lp[1],7,0,7);ctx.fill();
+  ctx.fillStyle="#fff";ctx.font="bold 14px system-ui";
+  ctx.fillText("F="+state.force,tx-8,ty-8);
+  // 最大應力標記
+  if(state.field==="stress"&&sol.maxStress>0){
+    var el=mesh.elements[sol.maxStressElem];
+    var cx=0,cy=0;el.forEach(function(id){var p=px(mesh.nodes[id],id,true);cx+=p[0]/el.length;cy+=p[1]/el.length;});
+    ctx.strokeStyle="#fff";ctx.lineWidth=2;
+    ctx.beginPath();ctx.arc(cx,cy,9,0,7);ctx.stroke();ctx.lineWidth=1;
+    ctx.fillStyle="#fff";ctx.fillText("σmax",cx+12,cy+4);
+  }
+}
+/* ---------- 互動 ---------- */
+function bindRange(id,key,scale,after){
+  var el=$(id);if(!el)return;
+  el.addEventListener("input",function(){
+    state[key]=parseFloat(el.value)*(scale||1);
+    if(after)after();
+    recompute();
+  });
+}
+bindRange("density","density");bindRange("exag","exag");bindRange("stiff","k");
+bindRange("force","force");bindRange("angle","angle");
+bindRange("loadX","loadX",0.01);bindRange("loadY","loadY",0.01);
+function bindGroup(cls,attr,key){
+  Array.prototype.forEach.call(document.querySelectorAll("."+cls),function(btn){
+    btn.addEventListener("click",function(){
+      Array.prototype.forEach.call(document.querySelectorAll("."+cls),function(b){b.classList.remove("on");});
+      btn.classList.add("on");state[key]=btn.getAttribute("data-"+attr);recompute();
+    });
+  });
+}
+bindGroup("preset","preset","preset");bindGroup("elem","elem","elem");bindGroup("field","field","field");
+var so=$("showOrig");if(so)so.addEventListener("change",function(){state.showOrig=so.checked;draw();});
+var resetBtn=$("reset");
+if(resetBtn)resetBtn.addEventListener("click",function(){
+  state={preset:"cantilever",elem:"tri",field:"stress",density:12,exag:10,k:60000,force:40,angle:90,loadX:1,loadY:0.5,showOrig:true,pulse:0};
+  $("density").value=12;$("exag").value=10;$("stiff").value=60000;$("force").value=40;
+  $("angle").value=90;$("loadX").value=100;$("loadY").value=50;$("showOrig").checked=true;
+  document.querySelectorAll(".preset,.elem,.field").forEach(function(b){
+    b.classList.toggle("on",["cantilever","tri","stress"].indexOf(b.getAttribute("data-preset")||b.getAttribute("data-elem")||b.getAttribute("data-field"))>=0);
+  });
+  recompute();
+});
+// 脈衝動畫
+var pulseBtn=$("pulse"),pulseOn=false,rafId=null;
+function pulseLoop(t){
+  if(!pulseOn)return;
+  state.pulse=t/450;recompute();
+  rafId=window.requestAnimationFrame?requestAnimationFrame(pulseLoop):null;
+}
+if(pulseBtn)pulseBtn.addEventListener("click",function(){
+  pulseOn=!pulseOn;pulseBtn.classList.toggle("on",pulseOn);
+  pulseBtn.textContent=pulseOn?"⏸ 停止動畫":"▶ 載重脈衝動畫";
+  if(pulseOn&&window.requestAnimationFrame)rafId=requestAnimationFrame(pulseLoop);
+  else{state.pulse=0;if(rafId&&window.cancelAnimationFrame)cancelAnimationFrame(rafId);recompute();}
+});
+// 拖曳載重位置
+var dragging=false;
+function canvasPos(e){
+  var r=cv.getBoundingClientRect();
+  var cx=(e.touches?e.touches[0].clientX:e.clientX),cy=(e.touches?e.touches[0].clientY:e.clientY);
+  return[(cx-r.left)*cv.width/r.width,(cy-r.top)*cv.height/r.height];
+}
+function dragTo(e){
+  if(!mesh)return;
+  var p=canvasPos(e),v=view();
+  state.loadX=Math.max(0,Math.min(1,(p[0]-v.ox)/(mesh.W*v.sc)));
+  state.loadY=Math.max(0,Math.min(1,(p[1]-v.oy)/(mesh.H*v.sc)));
+  $("loadX").value=Math.round(state.loadX*100);$("loadY").value=Math.round(state.loadY*100);
+  recompute();
+}
+if(cv){
+  cv.addEventListener("pointerdown",function(e){dragging=true;if(cv.setPointerCapture)try{cv.setPointerCapture(e.pointerId);}catch(_){}dragTo(e);});
+  cv.addEventListener("pointermove",function(e){if(dragging)dragTo(e);});
+  cv.addEventListener("pointerup",function(){dragging=false;});
+  cv.addEventListener("pointercancel",function(){dragging=false;});
+}
+recompute();
+window.__app={buildMesh:buildMesh,supportsFor:supportsFor,solve:solve,nearestNode:nearestNode,
+  colorScale:colorScale,state:state,
+  getMesh:function(){return mesh;},getSolution:function(){return sol;},
+  getLoadNode:function(){return loadNode;},getFixed:function(){return fixed;},
+  recompute:recompute,PRESETS:PRESETS};
+})();
+</script>
+</body>
+</html>
